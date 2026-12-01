@@ -81,9 +81,10 @@ ALARM_MEDIA_WAIT = timedelta(minutes=15)
 
 # get_device_status_history_daily() keyIndexes/smartType for battery
 # voltage telemetry (see client70mai.client.MaiClient docstring). The app
-# draws all three as segments of one millivolt curve; which one a given
-# dashcam fills isn't known (an A810 Lite left "1.4" empty while the app
-# showed a voltage), so all are read and the newest sample wins.
+# draws all three as segments of one millivolt curve. On an A810 Lite,
+# "1.2" held ~14.8 V samples ending 3 s before it switched to parking mode
+# (i.e. engine running), "1.3" ~12.2 V samples while parked, and "1.4"
+# nothing (its meaning is unknown). All are read; the newest sample wins.
 BATTERY_KEY_INDEXES = ("1.4", "1.3", "1.2")
 BATTERY_SMART_TYPE = 51
 
