@@ -31,10 +31,10 @@ def ok(body: Any) -> Dict[str, Any]:
     return {"error": False, "errorCode": 0, "errorMessage": None, "resultBodyObject": body}
 
 
-def battery_bucket(mv: int, ts_ms: int) -> Dict[str, Any]:
+def battery_bucket(mv: int, ts_ms: int, key_index: str = "1.4") -> Dict[str, Any]:
     """One getDeviceStatusHistoryDaily bucket (confirmed field names)."""
     return {
-        "keyIndex": "1.4",
+        "keyIndex": key_index,
         "timeGap": 3600,
         "max": mv,
         "maxTs": ts_ms,
@@ -152,7 +152,12 @@ class FakeMaiClient:
     ) -> Dict[str, Any]:
         self.calls.append(("get_device_status_history_daily", (device_id, year, month, day, *args)))
         self._require_token()
-        result = self.battery_history.get((device_id, date(year, month, day)), [])
+        # Keyed (device_id, date, keyIndex); (device_id, date) means "1.4".
+        day_key = (device_id, date(year, month, day))
+        key_index = args[0] if args else None
+        result = self.battery_history.get((*day_key, key_index))
+        if result is None:
+            result = self.battery_history.get(day_key, []) if key_index == "1.4" else []
         if isinstance(result, Exception):
             raise result
         return ok(result)

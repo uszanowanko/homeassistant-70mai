@@ -17,7 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import BATTERY_KEY_INDEX, DOMAIN
+from .const import DOMAIN
 from .coordinator import Mai70Coordinator
 from .entity import Mai70Entity, async_setup_dynamic_entities
 
@@ -97,7 +97,7 @@ def _ts_to_datetime(ts: Optional[int]) -> Optional[datetime]:
 
 class Mai70BatterySensor(Mai70Entity, RestoreSensor):
     """Car battery voltage, read from getDeviceStatusHistoryDaily's
-    keyIndex "1.4" (millivolts, not officially documented; see
+    keyIndexes "1.4"/"1.3"/"1.2", newest sample wins (millivolts, not officially documented; see
     client70mai.client.MaiClient.get_device_status_history_daily).
 
     A dashcam only reports this while powered, so many polls find no new
@@ -119,6 +119,7 @@ class Mai70BatterySensor(Mai70Entity, RestoreSensor):
         self._attr_unique_id = battery_unique_id(device_id)
         self._value: Optional[float] = None
         self._sample_ts: Optional[int] = None
+        self._key_index: Optional[str] = None
         self._update_from_coordinator()
 
     def _update_from_coordinator(self) -> None:
@@ -126,6 +127,7 @@ class Mai70BatterySensor(Mai70Entity, RestoreSensor):
         if battery_mv is not None:
             self._value = battery_mv / 1000
             self._sample_ts = self._device_data.get("battery_ts")
+            self._key_index = self._device_data.get("battery_key")
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -145,6 +147,7 @@ class Mai70BatterySensor(Mai70Entity, RestoreSensor):
             )
             if last_sample is not None:
                 self._sample_ts = int(last_sample.timestamp() * 1000)
+            self._key_index = last_state.attributes.get("raw_key_index")
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -160,7 +163,7 @@ class Mai70BatterySensor(Mai70Entity, RestoreSensor):
         last_sample = _ts_to_datetime(self._sample_ts)
         return {
             "last_sample": last_sample.isoformat() if last_sample else None,
-            "raw_key_index": BATTERY_KEY_INDEX,
+            "raw_key_index": self._key_index,
             "unit_confirmed": False,
         }
 

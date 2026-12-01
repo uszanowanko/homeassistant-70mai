@@ -79,9 +79,12 @@ ALARM_LOOKBACK = timedelta(minutes=30)
 # shows up (firing an "alarm_media" event) or this much time has passed.
 ALARM_MEDIA_WAIT = timedelta(minutes=15)
 
-# get_device_status_history_daily() keyIndex/smartType for battery voltage
-# telemetry (see client70mai.client.MaiClient docstring for details).
-BATTERY_KEY_INDEX = "1.4"
+# get_device_status_history_daily() keyIndexes/smartType for battery
+# voltage telemetry (see client70mai.client.MaiClient docstring). The app
+# draws all three as segments of one millivolt curve; which one a given
+# dashcam fills isn't known (an A810 Lite left "1.4" empty while the app
+# showed a voltage), so all are read and the newest sample wins.
+BATTERY_KEY_INDEXES = ("1.4", "1.3", "1.2")
 BATTERY_SMART_TYPE = 51
 
 # check_new_rom_from_app() requires a client-reported base_version/

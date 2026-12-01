@@ -113,3 +113,47 @@ async def test_registered_sensor_without_restore_data_is_unknown(
     fake_client.battery_history[(DEVICE_ID, date.today())] = [battery_bucket(12_500, TS_LATE)]
     await _poll(hass)
     assert float(hass.states.get(entity_id).state) == 12.5
+
+
+async def test_reads_other_key_indexes_when_1_4_is_empty(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    today = date.today()
+    fake_client.battery_history[(DEVICE_ID, today, "1.2")] = [
+        battery_bucket(12_400, TS_EARLY, "1.2")
+    ]
+    await setup_integration(hass, fake_client)
+
+    state = hass.states.get(_entity_id(hass))
+    assert float(state.state) == 12.4
+    assert state.attributes["raw_key_index"] == "1.2"
+
+
+async def test_newest_sample_across_key_indexes_wins(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    today = date.today()
+    fake_client.battery_history[(DEVICE_ID, today)] = [battery_bucket(12_100, TS_EARLY)]
+    fake_client.battery_history[(DEVICE_ID, today, "1.3")] = [
+        battery_bucket(12_700, TS_LATE, "1.3")
+    ]
+    await setup_integration(hass, fake_client)
+
+    state = hass.states.get(_entity_id(hass))
+    assert float(state.state) == 12.7
+    assert state.attributes["last_sample"] == dt_util.utc_from_timestamp(TS_LATE / 1000).isoformat()
+
+
+async def test_any_key_today_beats_yesterday(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    today = date.today()
+    fake_client.battery_history[(DEVICE_ID, today - timedelta(days=1))] = [
+        battery_bucket(12_100, TS_LATE)
+    ]
+    fake_client.battery_history[(DEVICE_ID, today, "1.3")] = [
+        battery_bucket(12_300, TS_EARLY, "1.3")
+    ]
+    await setup_integration(hass, fake_client)
+
+    assert float(hass.states.get(_entity_id(hass)).state) == 12.3

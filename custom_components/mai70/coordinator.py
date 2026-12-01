@@ -20,7 +20,7 @@ from .const import (
     ALARM_SCAN_INTERVAL_SLOW,
     ALARM_TYPES_PARKING_ENDED,
     ALARM_TYPES_WITHOUT_MEDIA,
-    BATTERY_KEY_INDEX,
+    BATTERY_KEY_INDEXES,
     BATTERY_SMART_TYPE,
     DEFAULT_LOGIN_DEVICE_TYPE,
     DEFAULT_SCAN_INTERVAL,
@@ -69,6 +69,12 @@ def _first_present(item: Dict[str, Any], keys: tuple) -> Optional[str]:
         if value is not None:
             return str(value)
     return None
+
+
+def _battery_sample_ts(sample: Dict[str, Any]) -> Optional[int]:
+    """A history bucket's "latest" reading timestamp (ms), maxTs for
+    buckets without one."""
+    return sample.get("latestTs") or sample.get("maxTs")
 
 
 def _local_utc_offset_hours() -> int:
@@ -334,28 +340,38 @@ class Mai70Coordinator(DataUpdateCoordinator):
             "parking_photo_switch": position.get("parkingPhotoSwitch"),
         }
 
-    async def _async_get_battery(self, device_id: str) -> Dict[str, Optional[int]]:
-        """{"battery_mv", "battery_ts"} of the newest battery-voltage
-        sample, both None when there is none.
+    async def _async_get_battery(self, device_id: str) -> Dict[str, Any]:
+        """{"battery_mv", "battery_ts", "battery_key"} of the newest
+        battery-voltage sample (key: the keyIndex it came from), all None
+        when there is none.
 
-        The history is per calendar day, and a dashcam only reports while
-        it's powered: a parked car can go a whole day (or every early
-        morning, until the first drive) without a sample. So when today
-        has none, yesterday's newest sample is used instead, and its
+        The history is per calendar day and per keyIndex (see
+        BATTERY_KEY_INDEXES), and a dashcam only reports while it's
+        powered: a parked car can go a whole day (or every early morning,
+        until the first drive) without a sample. So every key is read for
+        today, and only when none has a sample, for yesterday; the
         timestamp is exposed so a stale value is recognisable as such.
         """
         today = date.today()
         for day in (today, today - timedelta(days=1)):
-            sample = await self._async_get_latest_battery_sample(device_id, day)
-            if sample is not None:
+            samples = []
+            for key_index in BATTERY_KEY_INDEXES:
+                sample = await self._async_get_latest_battery_sample(
+                    device_id, day, key_index
+                )
+                if sample is not None:
+                    samples.append((key_index, sample))
+            if samples:
+                key_index, newest = max(samples, key=lambda ks: _battery_sample_ts(ks[1]))
                 return {
-                    "battery_mv": sample.get("latest"),
-                    "battery_ts": sample.get("latestTs") or sample.get("maxTs"),
+                    "battery_mv": newest.get("latest"),
+                    "battery_ts": _battery_sample_ts(newest),
+                    "battery_key": key_index,
                 }
-        return {"battery_mv": None, "battery_ts": None}
+        return {"battery_mv": None, "battery_ts": None, "battery_key": None}
 
     async def _async_get_latest_battery_sample(
-        self, device_id: str, day: date
+        self, device_id: str, day: date, key_index: str
     ) -> Optional[Dict[str, Any]]:
         try:
             resp = await self._async_call(
@@ -364,14 +380,25 @@ class Mai70Coordinator(DataUpdateCoordinator):
                 day.year,
                 day.month,
                 day.day,
-                BATTERY_KEY_INDEX,
+                key_index,
                 BATTERY_SMART_TYPE,
                 _local_utc_offset_hours(),
             )
         except MaiError as exc:
-            _LOGGER.debug("getDeviceStatusHistoryDaily failed for %s: %s", device_id, exc)
+            _LOGGER.debug(
+                "getDeviceStatusHistoryDaily %s failed for %s: %s", key_index, device_id, exc
+            )
             return None
         samples = resp.get("resultBodyObject")
+        # Field names and units here are inferred, not documented: keep
+        # the raw answer visible in debug logs.
+        _LOGGER.debug(
+            "getDeviceStatusHistoryDaily %s %s for %s: %.1000r",
+            key_index,
+            day,
+            device_id,
+            samples,
+        )
         if not isinstance(samples, list):
             return None
         # Newest bucket by its "latest" reading's own timestamp (maxTs for
@@ -382,9 +409,9 @@ class Mai70Coordinator(DataUpdateCoordinator):
                 for s in samples
                 if isinstance(s, dict)
                 and s.get("latest") is not None
-                and (s.get("latestTs") or s.get("maxTs")) is not None
+                and _battery_sample_ts(s) is not None
             ),
-            key=lambda s: s.get("latestTs") or s["maxTs"],
+            key=_battery_sample_ts,
             default=None,
         )
 
