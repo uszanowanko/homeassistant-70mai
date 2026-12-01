@@ -7,10 +7,19 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    ALARM_FAST_MAX_PARKED,
+    ALARM_LOOKBACK,
+    ALARM_MEDIA_WAIT,
+    ALARM_PARKING_ENDED_GRACE,
+    ALARM_SCAN_INTERVAL_FAST,
+    ALARM_SCAN_INTERVAL_SLOW,
+    ALARM_TYPES_PARKING_ENDED,
+    ALARM_TYPES_WITHOUT_MEDIA,
     BATTERY_KEY_INDEX,
     BATTERY_SMART_TYPE,
     DEFAULT_SCAN_INTERVAL,
@@ -85,8 +94,6 @@ class Mai70Coordinator(DataUpdateCoordinator):
         self.client = client
         self._email = email
         self._plain_password = plain_password
-        self._last_poll_ms: Optional[int] = None
-        self._seen_alarm_ids: Dict[str, set] = {}
         # monotonic timestamp of the last detected session invalidation
         # (see _on_session_invalidated), or None if the session is fine.
         self._token_invalid_since: Optional[float] = None
@@ -99,6 +106,7 @@ class Mai70Coordinator(DataUpdateCoordinator):
         # second login would invalidate the first.
         self._api_lock = asyncio.Lock()
         self.position_coordinator = Mai70PositionCoordinator(hass, self)
+        self.alarm_coordinator = Mai70AlarmCoordinator(hass, self)
 
     async def _async_ensure_logged_in(self) -> None:
         async with self._api_lock:
@@ -162,8 +170,6 @@ class Mai70Coordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> Dict[str, Dict[str, Any]]:
         device_list = await self._async_get_all_devices()
 
-        now_ms = int(datetime.now().timestamp() * 1000)
-        begin_ms = self._last_poll_ms or (now_ms - int(timedelta(days=1).total_seconds() * 1000))
         country_code = await self._async_get_country_code()
 
         result: Dict[str, Dict[str, Any]] = {}
@@ -177,9 +183,9 @@ class Mai70Coordinator(DataUpdateCoordinator):
             result[device_id] = {
                 "meta": device,
                 "name": _first_present(device, _DEVICE_NAME_KEYS) or device_id,
-                # No "position" here: Mai70PositionCoordinator polls it.
+                # No "position" or alarms here: Mai70PositionCoordinator
+                # and Mai70AlarmCoordinator poll those.
                 **await self._async_get_battery(device_id),
-                "new_alarms": await self._async_get_new_alarms(device_id, begin_ms, now_ms),
                 "dashcam_detail": await self._async_get_dashcam_detail(device_id),
                 "cellular": await self._async_get_cellular_info(device_id),
                 "country_code": country_code,
@@ -189,7 +195,6 @@ class Mai70Coordinator(DataUpdateCoordinator):
                 "sim_out_power": await self._async_get_sim_out_power(device_id),
             }
 
-        self._last_poll_ms = now_ms
         return result
 
     async def _async_get_device_page(
@@ -472,9 +477,11 @@ class Mai70Coordinator(DataUpdateCoordinator):
             "file_size": body.get("fileSize"),
         }
 
-    async def _async_get_new_alarms(
-        self, device_id: str, begin_ms: int, now_ms: int
-    ) -> List[Dict[str, Any]]:
+    async def _async_get_alarm_list(
+        self, device_id: str, begin_ms: int, end_ms: int
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Every alarm (raw getDeviceAlarmList item) between begin_ms and
+        end_ms, or None if the call failed."""
         try:
             # No alarm_types filter: 70mai's own app doesn't filter its
             # alarm-list screen by type either, and the confirmed observed
@@ -485,42 +492,17 @@ class Mai70Coordinator(DataUpdateCoordinator):
                 self.client.get_device_alarm_list,
                 device_id,
                 begin_ms,
-                now_ms,
+                end_ms,
             )
         except MaiError as exc:
             _LOGGER.debug("getDeviceAlarmList failed for %s: %s", device_id, exc)
-            return []
+            return None
         alarms = resp.get("resultBodyObject")
-        if not isinstance(alarms, list):
+        if alarms is None:
             return []
-
-        seen = self._seen_alarm_ids.setdefault(device_id, set())
-        new_alarms = []
-        for alarm in alarms:
-            if not isinstance(alarm, dict):
-                continue
-            alarm_id = _first_present(alarm, _ALARM_ID_KEYS)
-            if alarm_id is None or alarm_id in seen:
-                continue
-            seen.add(alarm_id)
-            new_alarms.append(
-                {
-                    "alarm_id": alarm_id,
-                    # alramType's exact meaning per code isn't confirmed
-                    # (101 is a collision alarm, seen with GPS + video; the
-                    # rest are unconfirmed guesses), so the code is passed
-                    # through as-is rather than mapped to a label.
-                    "alarm_type": alarm.get("alramType"),
-                    "happen_time": alarm.get("happenTime"),
-                    "latitude": alarm.get("coordinatesLat"),
-                    "longitude": alarm.get("coordinatesLng"),
-                    "picture_url": alarm.get("pictureUrl"),
-                    "video_url": alarm.get("videoUrl"),
-                    "cover_url": alarm.get("coverUrl"),
-                    "raw": alarm,
-                }
-            )
-        return new_alarms
+        if not isinstance(alarms, list):
+            return None
+        return [alarm for alarm in alarms if isinstance(alarm, dict)]
 
 
 def _position_scan_interval(
@@ -600,3 +582,253 @@ class Mai70PositionCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Position poll interval changed to %s", interval)
             self.update_interval = interval
         return result
+
+
+def _alarm_type_code(alarm: Dict[str, Any]) -> Optional[int]:
+    try:
+        return int(alarm.get("alarm_type"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_alarm(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    alarm_id = _first_present(raw, _ALARM_ID_KEYS)
+    if alarm_id is None:
+        return None
+    return {
+        "alarm_id": alarm_id,
+        # alramType's exact meaning per code isn't confirmed (101 is a
+        # collision alarm, seen with GPS + picture; 105/108 end parking
+        # mode, seen without media; the rest are unconfirmed guesses), so
+        # the code is passed through as-is rather than mapped to a label.
+        "alarm_type": raw.get("alramType"),
+        "happen_time": raw.get("happenTime"),
+        "latitude": raw.get("coordinatesLat"),
+        "longitude": raw.get("coordinatesLng"),
+        "picture_url": raw.get("pictureUrl"),
+        "video_url": raw.get("videoUrl"),
+        "cover_url": raw.get("coverUrl"),
+        "raw": raw,
+    }
+
+
+def _alarm_has_media(alarm: Dict[str, Any]) -> bool:
+    """Whether the alarm's picture is uploaded. Observed: coverUrl shows
+    up (with eventStatus 3 and sychronized 1) a few minutes after the
+    alarm itself; until then every media URL is empty."""
+    return bool(alarm.get("picture_url") or alarm.get("cover_url"))
+
+
+def _alarm_scan_interval(
+    parked_since_ms: Optional[float],
+    parking_ended_ms: Optional[float],
+    media_pending: bool,
+    now_ms: float,
+) -> timedelta:
+    """One device's alarm poll interval: fast while an alarm waits for its
+    picture, or while the device is parked (parked_since_ms: its last
+    position fix, None while driving or unknown) and that parking spell
+    hasn't reported its parking mode ending (parking_ended_ms: happenTime
+    of its newest 105/108 alarm). See const.py."""
+    if media_pending:
+        return ALARM_SCAN_INTERVAL_FAST
+    if parked_since_ms is None:
+        return ALARM_SCAN_INTERVAL_SLOW
+    if now_ms - parked_since_ms > ALARM_FAST_MAX_PARKED.total_seconds() * 1000:
+        return ALARM_SCAN_INTERVAL_SLOW
+    grace_ms = ALARM_PARKING_ENDED_GRACE.total_seconds() * 1000
+    if parking_ended_ms is not None and parked_since_ms <= parking_ended_ms + grace_ms:
+        return ALARM_SCAN_INTERVAL_SLOW
+    return ALARM_SCAN_INTERVAL_FAST
+
+
+class Mai70AlarmCoordinator(DataUpdateCoordinator):
+    """Polls only getDeviceAlarmList, adaptively (see _alarm_scan_interval).
+
+    A separate coordinator for the same reasons as
+    Mai70PositionCoordinator: a parked car's alarm is worth knowing about
+    within seconds, but re-fetching the main coordinator's ~10 endpoints
+    that often would be wasteful.
+
+    data: {device_id: {"name": str, "new_alarms": [alarm, ...],
+    "media_alarms": [alarm, ...]}} - "new_alarms" are alarms seen for the
+    first time in this poll, "media_alarms" are earlier ones (reported
+    without media) whose picture has just shown up. Alarms already in the
+    cloud when the integration starts are only recorded, never reported.
+    """
+
+    def __init__(self, hass: HomeAssistant, main: Mai70Coordinator) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_alarm",
+            update_interval=ALARM_SCAN_INTERVAL_SLOW,
+            # Most polls find nothing new: don't wake the event entity.
+            always_update=False,
+        )
+        self._main = main
+        self._primed = False
+        self._last_success_ms: Optional[int] = None
+        self._seen_alarm_ids: Dict[str, set] = {}
+        # device_id -> {alarm_id: monotonic time first seen without media}
+        self._media_pending: Dict[str, Dict[str, float]] = {}
+        # device_id -> happenTime of its newest parking-ended alarm
+        self._parking_ended_ms: Dict[str, int] = {}
+        self._unsub_recheck: Optional[CALLBACK_TYPE] = None
+
+    def _parked_since_ms(self, device_id: str, now_ms: float) -> Optional[float]:
+        position = (
+            (self._main.position_coordinator.data or {}).get(device_id) or {}
+        ).get("position") or {}
+        last_update = position.get("last_update_time")
+        if not isinstance(last_update, (int, float)):
+            return None
+        if now_ms - last_update <= POSITION_ACTIVE_MAX_AGE.total_seconds() * 1000:
+            return None
+        return last_update
+
+    def _desired_interval(self, now_ms: float) -> timedelta:
+        intervals = [
+            _alarm_scan_interval(
+                self._parked_since_ms(device_id, now_ms),
+                self._parking_ended_ms.get(device_id),
+                bool(self._media_pending.get(device_id)),
+                now_ms,
+            )
+            for device_id in (self._main.data or {})
+        ]
+        return min(intervals, default=ALARM_SCAN_INTERVAL_SLOW)
+
+    @callback
+    def async_update_interval(self, *_: Any) -> None:
+        """Re-evaluate the poll interval outside this coordinator's own
+        polls: on every position update, and when a driving device's
+        position is about to go stale (the position coordinator doesn't
+        notify for that, its data doesn't change). Switching to the fast
+        interval polls right away rather than after the slow one."""
+        self._set_interval(refresh_if_faster=True)
+
+    @callback
+    def _set_interval(self, refresh_if_faster: bool) -> None:
+        if self._unsub_recheck is not None:
+            self._unsub_recheck()
+            self._unsub_recheck = None
+
+        now_ms = time.time() * 1000
+        interval = self._desired_interval(now_ms)
+        previous = self.update_interval
+        if interval != previous:
+            _LOGGER.debug("Alarm poll interval changed to %s", interval)
+            self.update_interval = interval
+            if refresh_if_faster and (previous is None or interval < previous):
+                self.hass.async_create_task(
+                    self.async_request_refresh(),
+                    f"{DOMAIN} alarm poll interval change",
+                    eager_start=True,
+                )
+
+        # Check again just after the freshest driving position goes stale.
+        max_age_ms = POSITION_ACTIVE_MAX_AGE.total_seconds() * 1000
+        stale_in = [
+            (position.get("last_update_time") + max_age_ms - now_ms) / 1000 + 5
+            for device in (self._main.position_coordinator.data or {}).values()
+            if isinstance(
+                (position := device.get("position") or {}).get("last_update_time"),
+                (int, float),
+            )
+            and now_ms - position["last_update_time"] <= max_age_ms
+        ]
+        if stale_in:
+            self._unsub_recheck = async_call_later(
+                self.hass, max(stale_in), self.async_update_interval
+            )
+
+    async def async_shutdown(self) -> None:
+        if self._unsub_recheck is not None:
+            self._unsub_recheck()
+            self._unsub_recheck = None
+        await super().async_shutdown()
+
+    async def _async_update_data(self) -> Dict[str, Dict[str, Any]]:
+        try:
+            await self._main._async_ensure_logged_in()
+        except MaiError as exc:
+            raise UpdateFailed(str(exc)) from exc
+
+        now_ms = int(time.time() * 1000)
+        since_ms = self._last_success_ms or (
+            now_ms - int(timedelta(days=1).total_seconds() * 1000)
+        )
+        begin_ms = since_ms - int(ALARM_LOOKBACK.total_seconds() * 1000)
+
+        result: Dict[str, Dict[str, Any]] = {}
+        all_fetched = True
+        for device_id, device in (self._main.data or {}).items():
+            raw_alarms = await self._main._async_get_alarm_list(
+                device_id, begin_ms, now_ms
+            )
+            if raw_alarms is None:
+                all_fetched = False
+                raw_alarms = []
+            new_alarms, media_alarms = self._process_alarms(device_id, raw_alarms)
+            result[device_id] = {
+                "name": device.get("name", device_id),
+                "new_alarms": new_alarms,
+                "media_alarms": media_alarms,
+            }
+
+        if not self._main.client.token:
+            # 70mai invalidated the session mid-poll (_async_get_alarm_list
+            # swallows that like any other MaiError).
+            raise UpdateFailed("70mai invalidated this session during the alarm poll")
+
+        self._primed = True
+        if all_fetched:
+            self._last_success_ms = now_ms
+        # The refresh in progress reschedules itself with this interval.
+        self._set_interval(refresh_if_faster=False)
+        return result
+
+    def _process_alarms(
+        self, device_id: str, raw_alarms: List[Dict[str, Any]]
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        seen = self._seen_alarm_ids.setdefault(device_id, set())
+        pending = self._media_pending.setdefault(device_id, {})
+        new_alarms: List[Dict[str, Any]] = []
+        media_alarms: List[Dict[str, Any]] = []
+        now = time.monotonic()
+
+        for raw in sorted(raw_alarms, key=lambda a: a.get("happenTime") or 0):
+            alarm = _parse_alarm(raw)
+            if alarm is None:
+                continue
+            alarm_id = alarm["alarm_id"]
+            alarm_type = _alarm_type_code(alarm)
+            happen_time = alarm.get("happen_time")
+            if alarm_type in ALARM_TYPES_PARKING_ENDED and isinstance(
+                happen_time, (int, float)
+            ):
+                self._parking_ended_ms[device_id] = max(
+                    happen_time, self._parking_ended_ms.get(device_id, 0)
+                )
+
+            if alarm_id not in seen:
+                seen.add(alarm_id)
+                if not self._primed:
+                    continue
+                new_alarms.append(alarm)
+                if (
+                    not _alarm_has_media(alarm)
+                    and alarm_type not in ALARM_TYPES_WITHOUT_MEDIA
+                ):
+                    pending[alarm_id] = now
+            elif alarm_id in pending and _alarm_has_media(alarm):
+                del pending[alarm_id]
+                media_alarms.append(alarm)
+
+        wait_s = ALARM_MEDIA_WAIT.total_seconds()
+        for alarm_id, first_seen in list(pending.items()):
+            if now - first_seen > wait_s:
+                _LOGGER.debug("Alarm %s got no picture within %s", alarm_id, ALARM_MEDIA_WAIT)
+                del pending[alarm_id]
+        return new_alarms, media_alarms

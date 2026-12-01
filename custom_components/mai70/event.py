@@ -2,12 +2,17 @@
 
 get_device_alarm_list()'s item schema is now confirmed (see
 client70mai.client.MaiClient), but the exact meaning of each numeric
-`alramType` code isn't (101 is confirmed as a collision alarm; others are
-unconfirmed guesses), so this still fires a single generic "alarm" event
-type per new alarm rather than mapping codes to specific, possibly-wrong
-event names. The confirmed fields (type code, time, GPS, media URLs) are
-exposed directly on the event data, plus the raw alarm dict for anyone
-who wants the rest.
+`alramType` code isn't (101 is confirmed as a collision alarm, 105/108 as
+parking mode ending; others are unconfirmed guesses), so this fires a
+generic "alarm" event type per new alarm rather than mapping codes to
+specific, possibly-wrong event names. The confirmed fields (type code,
+time, GPS, media URLs) are exposed directly on the event data, plus the
+raw alarm dict for anyone who wants the rest.
+
+An alarm usually reaches the cloud a few minutes before its picture. Such
+an alarm fires "alarm" right away with empty media URLs, then
+"alarm_media" with the same alarm_id once the picture is there (if it
+shows up within const.ALARM_MEDIA_WAIT).
 """
 from __future__ import annotations
 
@@ -19,48 +24,67 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import Mai70Coordinator
+from .coordinator import Mai70AlarmCoordinator, Mai70Coordinator
 from .entity import Mai70Entity, async_setup_dynamic_entities
+
+EVENT_ALARM = "alarm"
+EVENT_ALARM_MEDIA = "alarm_media"
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: Mai70Coordinator = hass.data[DOMAIN][entry.entry_id]
+    alarm_coordinator = coordinator.alarm_coordinator
     async_setup_dynamic_entities(
-        coordinator,
+        alarm_coordinator,
         async_add_entities,
-        entity_factory=lambda device_id: Mai70AlarmEvent(coordinator, device_id),
+        entity_factory=lambda device_id: Mai70AlarmEvent(alarm_coordinator, device_id),
     )
 
 
+def _event_data(alarm: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "alarm_id": alarm["alarm_id"],
+        "alarm_type": alarm.get("alarm_type"),
+        "happen_time": alarm.get("happen_time"),
+        "latitude": alarm.get("latitude"),
+        "longitude": alarm.get("longitude"),
+        "picture_url": alarm.get("picture_url"),
+        "video_url": alarm.get("video_url"),
+        "cover_url": alarm.get("cover_url"),
+        "raw": alarm["raw"],
+    }
+
+
 class Mai70AlarmEvent(Mai70Entity, EventEntity):
-    """Fires once for each new dashcam alarm observed."""
+    """Fires once for each new dashcam alarm observed, and once more when
+    the picture of an alarm first reported without one shows up."""
 
     _attr_translation_key = "alarm"
     _attr_name = None
-    _attr_event_types = ["alarm"]
+    _attr_event_types = [EVENT_ALARM, EVENT_ALARM_MEDIA]
     _attr_icon = "mdi:bell-alert-outline"
 
-    def __init__(self, coordinator: Mai70Coordinator, device_id: str) -> None:
+    def __init__(self, coordinator: Mai70AlarmCoordinator, device_id: str) -> None:
         super().__init__(coordinator, device_id)
         self._attr_unique_id = f"{device_id}_alarm"
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        for alarm in self._device_data.get("new_alarms", []):
-            self._trigger_event(
-                "alarm",
-                {
-                    "alarm_id": alarm["alarm_id"],
-                    "alarm_type": alarm.get("alarm_type"),
-                    "happen_time": alarm.get("happen_time"),
-                    "latitude": alarm.get("latitude"),
-                    "longitude": alarm.get("longitude"),
-                    "picture_url": alarm.get("picture_url"),
-                    "video_url": alarm.get("video_url"),
-                    "cover_url": alarm.get("cover_url"),
-                    "raw": alarm["raw"],
-                },
-            )
+        # Each _trigger_event only sets the entity's state; the state
+        # write in super() is what HA sees, so several alarms in one poll
+        # each need their own write.
+        events = [
+            (EVENT_ALARM, alarm) for alarm in self._device_data.get("new_alarms", [])
+        ] + [
+            (EVENT_ALARM_MEDIA, alarm)
+            for alarm in self._device_data.get("media_alarms", [])
+        ]
+        for event_type, alarm in events[:-1]:
+            self._trigger_event(event_type, _event_data(alarm))
+            self.async_write_ha_state()
+        if events:
+            event_type, alarm = events[-1]
+            self._trigger_event(event_type, _event_data(alarm))
         super()._handle_coordinator_update()

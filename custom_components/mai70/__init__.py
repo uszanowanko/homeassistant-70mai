@@ -36,6 +36,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
     # Needs the device list from the main coordinator's first refresh.
     await coordinator.position_coordinator.async_config_entry_first_refresh()
+    # Records the alarms already in the cloud, and needs both refreshes
+    # above (device list, parked state) to pick its poll interval.
+    await coordinator.alarm_coordinator.async_config_entry_first_refresh()
+    entry.async_on_unload(
+        coordinator.position_coordinator.async_add_listener(
+            coordinator.alarm_coordinator.async_update_interval
+        )
+    )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

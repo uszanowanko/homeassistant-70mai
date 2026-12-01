@@ -66,6 +66,29 @@ def position_body(
     }
 
 
+def alarm_item(
+    alarm_id: str,
+    alarm_type: int = 101,
+    age_s: float = 5,
+    cover_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """One getDeviceAlarmList item (confirmed field names), happened
+    `age_s` seconds ago. A collision alarm's coverUrl is empty (and
+    eventStatus 2) until its picture is uploaded."""
+    return {
+        "id": alarm_id,
+        "alramType": alarm_type,
+        "happenTime": int((time.time() - age_s) * 1000),
+        "coordinatesLat": "45.676380",
+        "coordinatesLng": "9.207113",
+        "eventStatus": 3 if cover_url else 2,
+        "sychronized": 1 if cover_url else 0,
+        "coverUrl": cover_url,
+        "pictureUrl": None,
+        "videoUrl": None,
+    }
+
+
 class FakeMaiClient:
     """Stands in for client70mai.MaiClient. login/getAllDeviceForUser/
     getPosition return what the test sets on `devices`/`positions`; every
@@ -85,6 +108,9 @@ class FakeMaiClient:
         # getDeviceStatusHistoryDaily buckets per (device_id, date); a day
         # that isn't listed returns an empty list.
         self.battery_history: Dict[Tuple[str, date], Any] = {}
+        # getDeviceAlarmList items per device, returned whatever the
+        # requested time range (the coordinator dedupes by id).
+        self.alarms: Dict[str, Any] = {}
         self.calls: List[Tuple[str, tuple]] = []
 
     def call_count(self, name: str) -> int:
@@ -125,6 +151,14 @@ class FakeMaiClient:
         if isinstance(result, Exception):
             raise result
         return ok(result)
+
+    def get_device_alarm_list(self, device_id: str, *args: Any) -> Dict[str, Any]:
+        self.calls.append(("get_device_alarm_list", (device_id, *args)))
+        self._require_token()
+        result = self.alarms.get(device_id, [])
+        if isinstance(result, Exception):
+            raise result
+        return ok(list(result))
 
     def __getattr__(self, name: str):
         if name.startswith("_"):

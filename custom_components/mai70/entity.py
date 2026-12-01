@@ -18,10 +18,16 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MANUFACTURER
-from .coordinator import Mai70Coordinator, Mai70PositionCoordinator
+from .coordinator import (
+    Mai70AlarmCoordinator,
+    Mai70Coordinator,
+    Mai70PositionCoordinator,
+)
 
 # Both keep {device_id: {"name": ..., ...}}, which is all this module reads.
-AnyMai70Coordinator = Union[Mai70Coordinator, Mai70PositionCoordinator]
+AnyMai70Coordinator = Union[
+    Mai70Coordinator, Mai70PositionCoordinator, Mai70AlarmCoordinator
+]
 
 
 class Mai70Entity(CoordinatorEntity[AnyMai70Coordinator]):

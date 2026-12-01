@@ -51,6 +51,34 @@ POSITION_SCAN_INTERVAL_ACTIVE = timedelta(seconds=60)
 POSITION_SCAN_INTERVAL_IDLE = timedelta(minutes=2)
 POSITION_ACTIVE_MAX_AGE = timedelta(minutes=3)
 
+# Alarms have their own coordinator (coordinator.Mai70AlarmCoordinator)
+# that calls only getDeviceAlarmList, so a parked car's alarm reaches HA
+# within ~ALARM_SCAN_INTERVAL_FAST instead of up to DEFAULT_SCAN_INTERVAL
+# later. It polls fast only while that's worth it: a device is parked
+# (its position is older than POSITION_ACTIVE_MAX_AGE) and its parking
+# mode hasn't reported ending yet (alarm types 105 "turned off to protect
+# the car battery" / 108 "parking-mode time limit reached", both observed
+# with no media), or an alarm is still waiting for its picture. Otherwise
+# it falls back to ALARM_SCAN_INTERVAL_SLOW.
+ALARM_SCAN_INTERVAL_FAST = timedelta(seconds=30)
+ALARM_SCAN_INTERVAL_SLOW = DEFAULT_SCAN_INTERVAL
+ALARM_TYPES_PARKING_ENDED = frozenset({105, 108})
+ALARM_TYPES_WITHOUT_MEDIA = ALARM_TYPES_PARKING_ENDED
+# A position update this soon after a parking-ended alarm is the dashcam
+# shutting down, not a new drive.
+ALARM_PARKING_ENDED_GRACE = timedelta(minutes=5)
+# Upper bound on one parked spell's fast polling, in case its
+# parking-ended alarm never shows up.
+ALARM_FAST_MAX_PARKED = timedelta(days=3)
+# Every alarm poll re-reads at least this far back: an alarm can reach the
+# cloud a little after its happenTime, and re-reading lets an alarm first
+# seen without media be picked up again once its picture is uploaded.
+ALARM_LOOKBACK = timedelta(minutes=30)
+# A collision alarm usually reaches the cloud before its picture does
+# (observed: picture 1-4 min later). It's re-checked until its picture
+# shows up (firing an "alarm_media" event) or this much time has passed.
+ALARM_MEDIA_WAIT = timedelta(minutes=15)
+
 # get_device_status_history_daily() keyIndex/smartType for battery voltage
 # telemetry (see client70mai.client.MaiClient docstring for details).
 BATTERY_KEY_INDEX = "1.4"
