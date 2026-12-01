@@ -99,13 +99,22 @@ FIRMWARE_CHECK_BASE_SUBVERSION = "0"
 # doesn't immediately kick the app's own session back out again.
 TOKEN_INVALID_RELOGIN_DELAY = timedelta(minutes=5)
 
-# Options-flow key: the deviceType userLoginPwd sends. 3 is what the
-# Android app sends (and every capture so far). The account record
+# Options-flow key: the deviceType userLoginPwd sends. The app derives it
+# from its channel id (channel // 1_000_000: 2 = Android, 3 = iOS), and 3
+# matches the channel client70mai sends (3001013). The account record
 # (getAllUserInfo) has two token fields, userToken and userToken2, so
 # 70mai may keep a separate session per client type; logging the
 # integration in as another type might then stop it and the app from
 # kicking each other out. Unconfirmed: this option exists to test that.
 CONF_LOGIN_DEVICE_TYPE = "login_device_type"
 DEFAULT_LOGIN_DEVICE_TYPE = 3
+
+# Options-flow key: the channel id sent with every request, login
+# included (client70mai's CHANNEL_ID). Experimental like the deviceType
+# above: a channel from another app build (e.g. 2001003, the North
+# American Android app) might land in the other token field. Channels
+# 2001001-2001015 and 3001013 share the signing secret client70mai uses.
+CONF_LOGIN_CHANNEL = "login_channel"
+DEFAULT_LOGIN_CHANNEL = 3001013
 
 MANUFACTURER = "70mai"

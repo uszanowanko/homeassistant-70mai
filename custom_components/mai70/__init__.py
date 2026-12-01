@@ -7,12 +7,15 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 
+import client70mai.client as client70mai_client
 from client70mai import MaiClient
 
 from .const import (
     CONF_BASE_URL,
+    CONF_LOGIN_CHANNEL,
     CONF_LOGIN_DEVICE_TYPE,
     CONF_UUID,
+    DEFAULT_LOGIN_CHANNEL,
     DEFAULT_LOGIN_DEVICE_TYPE,
     DOMAIN,
     SERVER_EU,
@@ -30,6 +33,12 @@ PLATFORMS: list[Platform] = [
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up 70mai from a config entry."""
+    # client70mai reads its module-level CHANNEL_ID on every request, so
+    # this switches the channel for the whole process. Fine: only one 70mai
+    # account entry is expected.
+    client70mai_client.CHANNEL_ID = entry.options.get(
+        CONF_LOGIN_CHANNEL, DEFAULT_LOGIN_CHANNEL
+    )
     device_uuid = entry.data.get(CONF_UUID) or str(uuid_module.uuid4()).upper()
     # Entries from before region support have no base URL: they were all
     # created against the EU server.
@@ -64,7 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload so a changed login deviceType takes effect (fresh login)."""
+    """Reload so a changed login deviceType/channel takes effect (fresh login)."""
     await hass.config_entries.async_reload(entry.entry_id)
 
 

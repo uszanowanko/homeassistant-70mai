@@ -96,10 +96,12 @@
       "init": {
         "title": "Advanced",
         "data": {
-          "login_device_type": "Login device type"
+          "login_device_type": "Login device type",
+          "login_channel": "Login channel"
         },
         "data_description": {
-          "login_device_type": "deviceType sent when logging in. 3 is what the Android app uses. Experimental: another value might let the integration and the 70mai app stay logged in at the same time. Changing it reloads the integration, which logs in again."
+          "login_device_type": "deviceType sent when logging in. The 70mai app uses 2 on Android and 3 on iOS. Experimental: another value might let the integration and the 70mai app stay logged in at the same time. Changing it reloads the integration, which logs in again.",
+          "login_channel": "Channel id sent with every request (default 3001013). Experimental, like the device type: a channel from another 70mai app build might get its own session. Changing it reloads the integration, which logs in again."
         }
       }
     }

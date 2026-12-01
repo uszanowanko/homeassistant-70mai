@@ -21,9 +21,11 @@ from client70mai.exceptions import MaiConnectionError, MaiError, MaiTimeoutError
 
 from .const import (
     CONF_BASE_URL,
+    CONF_LOGIN_CHANNEL,
     CONF_LOGIN_DEVICE_TYPE,
     CONF_SERVER,
     CONF_UUID,
+    DEFAULT_LOGIN_CHANNEL,
     DEFAULT_LOGIN_DEVICE_TYPE,
     DOMAIN,
     SERVER_AUTO,
@@ -166,22 +168,25 @@ class Mai70ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class Mai70OptionsFlow(config_entries.OptionsFlow):
-    """Advanced options: the deviceType the integration logs in as."""
+    """Advanced options: the deviceType and channel the integration logs in as."""
 
     async def async_step_init(
         self, user_input: Optional[Dict[str, Any]] = None
     ) -> FlowResult:
         if user_input is not None:
             return self.async_create_entry(data=user_input)
-        current = self.config_entry.options.get(
-            CONF_LOGIN_DEVICE_TYPE, DEFAULT_LOGIN_DEVICE_TYPE
-        )
+        options = self.config_entry.options
+        current = options.get(CONF_LOGIN_DEVICE_TYPE, DEFAULT_LOGIN_DEVICE_TYPE)
+        channel = options.get(CONF_LOGIN_CHANNEL, DEFAULT_LOGIN_CHANNEL)
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_LOGIN_DEVICE_TYPE, default=current): vol.All(
                         vol.Coerce(int), vol.Range(min=0, max=255)
+                    ),
+                    vol.Required(CONF_LOGIN_CHANNEL, default=channel): vol.All(
+                        vol.Coerce(int), vol.Range(min=1, max=99_999_999)
                     ),
                 }
             ),

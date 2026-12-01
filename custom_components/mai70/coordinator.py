@@ -32,6 +32,7 @@ from .const import (
     POSITION_SCAN_INTERVAL_IDLE,
     TOKEN_INVALID_RELOGIN_DELAY,
 )
+import client70mai.client as client70mai_client
 from client70mai import MaiClient
 from client70mai.exceptions import MaiError, MaiNotAuthenticatedError
 
@@ -169,10 +170,11 @@ class Mai70Coordinator(DataUpdateCoordinator):
         else:
             slot = "neither token field"
         _LOGGER.info(
-            "70mai login with deviceType=%s: this session is in %s "
+            "70mai login with deviceType=%s, channel=%s: this session is in %s "
             "(userToken %s, userToken2 %s; account deviceType=%s, "
             "lastLoginChannel=%s)",
             self._login_device_type,
+            client70mai_client.CHANNEL_ID,
             slot,
             "set" if user.get("userToken") else "empty",
             "set" if user.get("userToken2") else "empty",
