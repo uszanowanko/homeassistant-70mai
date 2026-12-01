@@ -22,6 +22,7 @@ from .const import (
     ALARM_TYPES_WITHOUT_MEDIA,
     BATTERY_KEY_INDEX,
     BATTERY_SMART_TYPE,
+    DEFAULT_LOGIN_DEVICE_TYPE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     FIRMWARE_CHECK_BASE_SUBVERSION,
@@ -86,7 +87,12 @@ class Mai70Coordinator(DataUpdateCoordinator):
     """Polls the 70mai cloud API for every device bound to one account."""
 
     def __init__(
-        self, hass: HomeAssistant, client: MaiClient, email: str, plain_password: str
+        self,
+        hass: HomeAssistant,
+        client: MaiClient,
+        email: str,
+        plain_password: str,
+        login_device_type: int = DEFAULT_LOGIN_DEVICE_TYPE,
     ) -> None:
         super().__init__(
             hass, _LOGGER, name=DOMAIN, update_interval=DEFAULT_SCAN_INTERVAL
@@ -94,6 +100,7 @@ class Mai70Coordinator(DataUpdateCoordinator):
         self.client = client
         self._email = email
         self._plain_password = plain_password
+        self._login_device_type = login_device_type
         # monotonic timestamp of the last detected session invalidation
         # (see _on_session_invalidated), or None if the session is fine.
         self._token_invalid_since: Optional[float] = None
@@ -125,14 +132,53 @@ class Mai70Coordinator(DataUpdateCoordinator):
                         "else is currently using the account."
                     )
             await self.hass.async_add_executor_job(
-                self.client.login, self._email, self._plain_password
+                self.client.login,
+                self._email,
+                self._plain_password,
+                self._login_device_type,
             )
+            await self._async_log_session_slot()
             if self._token_invalid_since is not None:
                 _LOGGER.warning(
                     "70mai login succeeded again after the earlier session "
                     "invalidation; back to polling normally."
                 )
                 self._token_invalid_since = None
+
+    async def _async_log_session_slot(self) -> None:
+        """Log which of the account's token fields (userToken/userToken2)
+        holds the session this login just created. Diagnostic for
+        CONF_LOGIN_DEVICE_TYPE: if another deviceType lands in its own
+        field, the app's session may survive it. Only compares tokens,
+        never logs them. Caller holds _api_lock."""
+        try:
+            resp = await self.hass.async_add_executor_job(self.client.get_all_user_info)
+        except MaiError as exc:
+            _LOGGER.debug("getAllUserInfo after login failed: %s", exc)
+            return
+        body = resp.get("resultBodyObject") if isinstance(resp, dict) else None
+        user = body.get("accountUser") if isinstance(body, dict) else None
+        if not isinstance(user, dict):
+            _LOGGER.debug("Unexpected getAllUserInfo response shape: %r", type(body))
+            return
+        token = self.client.token
+        if token and user.get("userToken") == token:
+            slot = "userToken"
+        elif token and user.get("userToken2") == token:
+            slot = "userToken2"
+        else:
+            slot = "neither token field"
+        _LOGGER.info(
+            "70mai login with deviceType=%s: this session is in %s "
+            "(userToken %s, userToken2 %s; account deviceType=%s, "
+            "lastLoginChannel=%s)",
+            self._login_device_type,
+            slot,
+            "set" if user.get("userToken") else "empty",
+            "set" if user.get("userToken2") else "empty",
+            user.get("deviceType"),
+            user.get("lastLoginChannel"),
+        )
 
     def _on_session_invalidated(self, resp: Dict[str, Any]) -> None:
         self.client.token = None

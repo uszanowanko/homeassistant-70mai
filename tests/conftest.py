@@ -103,6 +103,10 @@ class FakeMaiClient:
         self.token: Optional[str] = None
         self.login_delay_s = 0.0
         self.login_calls = 0
+        self.login_device_types: List[int] = []
+        # Which accountUser field getAllUserInfo reports this session's
+        # token in, or None for an error envelope.
+        self.token_field: Optional[str] = "userToken"
         self.devices: List[Dict[str, Any]] = [{"deviceId": DEVICE_ID, "nickName": DEVICE_NAME}]
         self.positions: Dict[str, Any] = {DEVICE_ID: position_body()}
         # getDeviceStatusHistoryDaily buckets per (device_id, date); a day
@@ -116,8 +120,9 @@ class FakeMaiClient:
     def call_count(self, name: str) -> int:
         return sum(1 for call_name, _ in self.calls if call_name == name)
 
-    def login(self, email: str, plain_password: str) -> Dict[str, Any]:
+    def login(self, email: str, plain_password: str, device_type: int = 3) -> Dict[str, Any]:
         self.login_calls += 1
+        self.login_device_types.append(device_type)
         if self.login_delay_s:
             time.sleep(self.login_delay_s)
         self.token = "token"
@@ -152,6 +157,15 @@ class FakeMaiClient:
             raise result
         return ok(result)
 
+    def get_all_user_info(self) -> Dict[str, Any]:
+        self.calls.append(("get_all_user_info", ()))
+        self._require_token()
+        if self.token_field is None:
+            return {"error": True, "errorCode": 1, "errorMessage": "x", "resultBodyObject": None}
+        user = {"userToken": "other", "userToken2": None, "deviceType": 3, "lastLoginChannel": 3001013}
+        user[self.token_field] = self.token
+        return ok({"accountUser": user})
+
     def get_device_alarm_list(self, device_id: str, *args: Any) -> Dict[str, Any]:
         self.calls.append(("get_device_alarm_list", (device_id, *args)))
         self._require_token()
@@ -177,9 +191,12 @@ def fake_client() -> FakeMaiClient:
     return FakeMaiClient()
 
 
-async def setup_integration(hass: HomeAssistant, client: FakeMaiClient) -> MockConfigEntry:
+async def setup_integration(
+    hass: HomeAssistant, client: FakeMaiClient, options: Optional[Dict[str, Any]] = None
+) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
+        options=options or {},
         title="user@example.com",
         unique_id="user@example.com",
         data={

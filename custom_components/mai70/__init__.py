@@ -9,7 +9,14 @@ from homeassistant.core import HomeAssistant
 
 from client70mai import MaiClient
 
-from .const import CONF_BASE_URL, CONF_UUID, DOMAIN, SERVER_EU
+from .const import (
+    CONF_BASE_URL,
+    CONF_LOGIN_DEVICE_TYPE,
+    CONF_UUID,
+    DEFAULT_LOGIN_DEVICE_TYPE,
+    DOMAIN,
+    SERVER_EU,
+)
 from .coordinator import Mai70Coordinator
 
 PLATFORMS: list[Platform] = [
@@ -31,7 +38,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     coordinator = Mai70Coordinator(
-        hass, client, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
+        hass,
+        client,
+        entry.data[CONF_EMAIL],
+        entry.data[CONF_PASSWORD],
+        entry.options.get(CONF_LOGIN_DEVICE_TYPE, DEFAULT_LOGIN_DEVICE_TYPE),
     )
     await coordinator.async_config_entry_first_refresh()
     # Needs the device list from the main coordinator's first refresh.
@@ -45,9 +56,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     )
 
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload so a changed login deviceType takes effect (fresh login)."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

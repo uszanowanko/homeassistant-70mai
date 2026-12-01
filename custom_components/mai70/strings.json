@@ -90,5 +90,18 @@
         "us": "USA (us-api.70mai.com, unconfirmed)"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Advanced",
+        "data": {
+          "login_device_type": "Login device type"
+        },
+        "data_description": {
+          "login_device_type": "deviceType sent when logging in. 3 is what the Android app uses. Experimental: another value might let the integration and the 70mai app stay logged in at the same time. Changing it reloads the integration, which logs in again."
+        }
+      }
+    }
   }
 }
