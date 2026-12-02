@@ -12,6 +12,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    ALARM_EVENT_STATUS_BOARDING,
     ALARM_FAST_MAX_PARKED,
     ALARM_LOOKBACK,
     ALARM_MEDIA_WAIT,
@@ -694,6 +695,15 @@ def _alarm_has_media(alarm: Dict[str, Any]) -> bool:
     return bool(alarm.get("picture_url") or alarm.get("cover_url"))
 
 
+def alarm_is_boarding(alarm: Dict[str, Any]) -> bool:
+    """Whether the cloud filed the alarm as someone getting into the car
+    (see const.ALARM_EVENT_STATUS_BOARDING)."""
+    try:
+        return int(alarm["raw"].get("eventStatus")) == ALARM_EVENT_STATUS_BOARDING
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _alarm_scan_interval(
     parked_since_ms: Optional[float],
     parking_ended_ms: Optional[float],
@@ -726,10 +736,13 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
     that often would be wasteful.
 
     data: {device_id: {"name": str, "new_alarms": [alarm, ...],
-    "media_alarms": [alarm, ...]}} - "new_alarms" are alarms seen for the
-    first time in this poll, "media_alarms" are earlier ones (reported
-    without media) whose picture has just shown up. Alarms already in the
-    cloud when the integration starts are only recorded, never reported.
+    "media_alarms": [alarm, ...], "boarding_alarms": [alarm, ...]}} -
+    "new_alarms" are alarms seen for the first time in this poll,
+    "media_alarms" are earlier ones (reported without media) whose picture
+    has just shown up, and "boarding_alarms" earlier ones (reported while
+    still uploading) the cloud has since filed as someone getting into the
+    car. Alarms already in the cloud when the integration starts are only
+    recorded, never reported.
     """
 
     def __init__(self, hass: HomeAssistant, main: Mai70Coordinator) -> None:
@@ -845,11 +858,14 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
             if raw_alarms is None:
                 all_fetched = False
                 raw_alarms = []
-            new_alarms, media_alarms = self._process_alarms(device_id, raw_alarms)
+            new_alarms, media_alarms, boarding_alarms = self._process_alarms(
+                device_id, raw_alarms
+            )
             result[device_id] = {
                 "name": device.get("name", device_id),
                 "new_alarms": new_alarms,
                 "media_alarms": media_alarms,
+                "boarding_alarms": boarding_alarms,
             }
 
         if not self._main.client.token:
@@ -866,11 +882,12 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
 
     def _process_alarms(
         self, device_id: str, raw_alarms: List[Dict[str, Any]]
-    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
         seen = self._seen_alarm_ids.setdefault(device_id, set())
         pending = self._media_pending.setdefault(device_id, {})
         new_alarms: List[Dict[str, Any]] = []
         media_alarms: List[Dict[str, Any]] = []
+        boarding_alarms: List[Dict[str, Any]] = []
         now = time.monotonic()
 
         for raw in sorted(raw_alarms, key=lambda a: a.get("happenTime") or 0):
@@ -895,15 +912,19 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
                 if (
                     not _alarm_has_media(alarm)
                     and alarm_type not in ALARM_TYPES_WITHOUT_MEDIA
+                    and not alarm_is_boarding(alarm)
                 ):
                     pending[alarm_id] = now
             elif alarm_id in pending and _alarm_has_media(alarm):
                 del pending[alarm_id]
                 media_alarms.append(alarm)
+            elif alarm_id in pending and alarm_is_boarding(alarm):
+                del pending[alarm_id]
+                boarding_alarms.append(alarm)
 
         wait_s = ALARM_MEDIA_WAIT.total_seconds()
         for alarm_id, first_seen in list(pending.items()):
             if now - first_seen > wait_s:
                 _LOGGER.debug("Alarm %s got no picture within %s", alarm_id, ALARM_MEDIA_WAIT)
                 del pending[alarm_id]
-        return new_alarms, media_alarms
+        return new_alarms, media_alarms, boarding_alarms

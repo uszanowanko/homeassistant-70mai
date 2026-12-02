@@ -71,17 +71,21 @@ def alarm_item(
     alarm_type: int = 101,
     age_s: float = 5,
     cover_url: Optional[str] = None,
+    event_status: Optional[int] = None,
 ) -> Dict[str, Any]:
     """One getDeviceAlarmList item (confirmed field names), happened
     `age_s` seconds ago. A collision alarm's coverUrl is empty (and
-    eventStatus 2) until its picture is uploaded."""
+    eventStatus 1) until its picture is uploaded (eventStatus 3);
+    eventStatus 2 means someone getting into the car (no picture ever)."""
+    if event_status is None:
+        event_status = 3 if cover_url else 1
     return {
         "id": alarm_id,
         "alramType": alarm_type,
         "happenTime": int((time.time() - age_s) * 1000),
         "coordinatesLat": "45.676380",
         "coordinatesLng": "9.207113",
-        "eventStatus": 3 if cover_url else 2,
+        "eventStatus": event_status,
         "sychronized": 1 if cover_url else 0,
         "coverUrl": cover_url,
         "pictureUrl": None,

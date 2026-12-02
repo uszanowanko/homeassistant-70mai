@@ -74,7 +74,8 @@
           "event_type": {
             "state": {
               "alarm": "Alarm",
-              "alarm_media": "Alarm picture available"
+              "alarm_media": "Alarm picture available",
+              "alarm_boarding": "Alarm was someone getting in"
             }
           }
         }

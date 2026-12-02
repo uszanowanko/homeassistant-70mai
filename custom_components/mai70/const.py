@@ -64,6 +64,12 @@ ALARM_SCAN_INTERVAL_FAST = timedelta(seconds=30)
 ALARM_SCAN_INTERVAL_SLOW = DEFAULT_SCAN_INTERVAL
 ALARM_TYPES_PARKING_ENDED = frozenset({105, 108})
 ALARM_TYPES_WITHOUT_MEDIA = ALARM_TYPES_PARKING_ENDED
+# getDeviceAlarmList eventStatus, observed on collision alarms: 1 while
+# the alarm's video is being uploaded, 3 once it is (coverUrl filled in),
+# and 2 for alarms the 70mai app files as "normal behaviour when getting
+# in". The cloud sets 2 within ~5-8 s of the alarm, and such alarms never
+# get a picture.
+ALARM_EVENT_STATUS_BOARDING = 2
 # A position update this soon after a parking-ended alarm is the dashcam
 # shutting down, not a new drive.
 ALARM_PARKING_ENDED_GRACE = timedelta(minutes=5)

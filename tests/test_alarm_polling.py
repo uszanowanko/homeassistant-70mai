@@ -251,3 +251,43 @@ async def test_failed_fetch_rereads_window(
     fake_client.alarms[DEVICE_ID] = [alarm_item("a1", age_s=40, cover_url="https://x/c.jpg")]
     await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
     assert [e["alarm_id"] for e in fired] == ["a1"]
+
+
+async def test_boarding_alarm_is_flagged_and_not_awaited(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    entry = await setup_integration(hass, fake_client)  # driving: slow
+    alarms = _alarms(hass, entry)
+    fired = _capture_events(hass)
+
+    fake_client.alarms[DEVICE_ID] = [alarm_item("in", event_status=2)]
+    await _advance(hass, ALARM_SCAN_INTERVAL_SLOW)
+    assert [(e["event_type"], e["alarm_id"], e["boarding"]) for e in fired] == [
+        ("alarm", "in", True)
+    ]
+    # No picture will come: no fast polling for it.
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_SLOW
+
+
+async def test_alarm_filed_as_boarding_later(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    entry = await setup_integration(hass, fake_client)  # driving: slow
+    alarms = _alarms(hass, entry)
+    fired = _capture_events(hass)
+
+    fake_client.alarms[DEVICE_ID] = [alarm_item("a1")]
+    await _advance(hass, ALARM_SCAN_INTERVAL_SLOW)
+    assert [(e["event_type"], e["boarding"]) for e in fired] == [("alarm", False)]
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_FAST
+
+    fake_client.alarms[DEVICE_ID] = [alarm_item("a1", event_status=2)]
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert [(e["event_type"], e["alarm_id"], e["boarding"]) for e in fired[1:]] == [
+        ("alarm_boarding", "a1", True)
+    ]
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_SLOW
+
+    # Reported once only.
+    await _advance(hass, ALARM_SCAN_INTERVAL_SLOW)
+    assert len(fired) == 2

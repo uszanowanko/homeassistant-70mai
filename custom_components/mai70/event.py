@@ -12,7 +12,11 @@ raw alarm dict for anyone who wants the rest.
 An alarm usually reaches the cloud a few minutes before its picture. Such
 an alarm fires "alarm" right away with empty media URLs, then
 "alarm_media" with the same alarm_id once the picture is there (if it
-shows up within const.ALARM_MEDIA_WAIT).
+shows up within const.ALARM_MEDIA_WAIT). An alarm the cloud files as
+someone getting into the car (const.ALARM_EVENT_STATUS_BOARDING) never
+gets one: its "alarm" event says so with boarding: true, or, if it was
+still uploading when first reported, "alarm_boarding" follows instead of
+"alarm_media".
 """
 from __future__ import annotations
 
@@ -24,11 +28,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import Mai70AlarmCoordinator, Mai70Coordinator
+from .coordinator import Mai70AlarmCoordinator, Mai70Coordinator, alarm_is_boarding
 from .entity import Mai70Entity, async_setup_dynamic_entities
 
 EVENT_ALARM = "alarm"
 EVENT_ALARM_MEDIA = "alarm_media"
+EVENT_ALARM_BOARDING = "alarm_boarding"
 
 
 async def async_setup_entry(
@@ -53,17 +58,19 @@ def _event_data(alarm: Dict[str, Any]) -> Dict[str, Any]:
         "picture_url": alarm.get("picture_url"),
         "video_url": alarm.get("video_url"),
         "cover_url": alarm.get("cover_url"),
+        "boarding": alarm_is_boarding(alarm),
         "raw": alarm["raw"],
     }
 
 
 class Mai70AlarmEvent(Mai70Entity, EventEntity):
     """Fires once for each new dashcam alarm observed, and once more when
-    the picture of an alarm first reported without one shows up."""
+    the picture of an alarm first reported without one shows up, or when
+    such an alarm turns out to be someone getting into the car."""
 
     _attr_translation_key = "alarm"
     _attr_name = None
-    _attr_event_types = [EVENT_ALARM, EVENT_ALARM_MEDIA]
+    _attr_event_types = [EVENT_ALARM, EVENT_ALARM_MEDIA, EVENT_ALARM_BOARDING]
     _attr_icon = "mdi:bell-alert-outline"
 
     def __init__(self, coordinator: Mai70AlarmCoordinator, device_id: str) -> None:
@@ -80,6 +87,9 @@ class Mai70AlarmEvent(Mai70Entity, EventEntity):
         ] + [
             (EVENT_ALARM_MEDIA, alarm)
             for alarm in self._device_data.get("media_alarms", [])
+        ] + [
+            (EVENT_ALARM_BOARDING, alarm)
+            for alarm in self._device_data.get("boarding_alarms", [])
         ]
         for event_type, alarm in events[:-1]:
             self._trigger_event(event_type, _event_data(alarm))
