@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import date, datetime, timedelta
@@ -553,6 +554,21 @@ class Mai70Coordinator(DataUpdateCoordinator):
             "file_size": body.get("fileSize"),
         }
 
+    async def _async_get_file_details(
+        self, file_ids: List[str]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """getFileDetails records for these userspace file ids, or None if
+        the call failed."""
+        try:
+            resp = await self._async_call(self.client.get_file_details, list(file_ids))
+        except MaiError as exc:
+            _LOGGER.debug("getFileDetails failed for %s: %s", file_ids, exc)
+            return None
+        files = resp.get("resultBodyObject")
+        if not isinstance(files, list):
+            return None
+        return [item for item in files if isinstance(item, dict)]
+
     async def _async_get_alarm_list(
         self, device_id: str, begin_ms: int, end_ms: int
     ) -> Optional[List[Dict[str, Any]]]:
@@ -695,6 +711,57 @@ def _alarm_has_media(alarm: Dict[str, Any]) -> bool:
     return bool(alarm.get("picture_url") or alarm.get("cover_url"))
 
 
+# An alarm's "attachment" (a JSON string in getDeviceAlarmList) names the
+# userspace files of its clips, e.g.
+# [{"key": "front_video", "userspaceFileId": "..."},
+#  {"key": "backend_video", "userspaceFileId": "..."}]
+# (observed on an A810 Lite collision alarm). Keys map to the prefix of
+# the event-data fields their URLs go in.
+_ALARM_VIDEO_KEYS = {"front_video": "front", "backend_video": "rear"}
+ALARM_VIDEO_FIELDS = tuple(
+    f"{prefix}_{kind}_url"
+    for prefix in _ALARM_VIDEO_KEYS.values()
+    for kind in ("video", "cover")
+)
+
+
+def _alarm_video_file_ids(alarm: Dict[str, Any]) -> Dict[str, str]:
+    """{"front"/"rear": userspaceFileId} of the alarm's video clips."""
+    attachment = (alarm.get("raw") or {}).get("attachment")
+    if isinstance(attachment, str):
+        try:
+            attachment = json.loads(attachment)
+        except ValueError:
+            return {}
+    if not isinstance(attachment, list):
+        return {}
+    file_ids: Dict[str, str] = {}
+    for item in attachment:
+        if not isinstance(item, dict):
+            continue
+        prefix = _ALARM_VIDEO_KEYS.get(item.get("key"))
+        file_id = item.get("userspaceFileId")
+        if prefix and isinstance(file_id, str) and file_id:
+            file_ids[prefix] = file_id
+    return file_ids
+
+
+def _video_fields(
+    file_ids: Dict[str, str], files: List[Dict[str, Any]]
+) -> tuple[Dict[str, Optional[str]], bool]:
+    """The ALARM_VIDEO_FIELDS getFileDetails gave for file_ids, and whether
+    every clip has its URL yet. mainUrl/videoCoverUrl are Tencent COS
+    pre-signed URLs (observed valid for ~180 days)."""
+    by_id = {item.get("fileId"): item for item in files}
+    fields: Dict[str, Optional[str]] = {}
+    for prefix, file_id in file_ids.items():
+        item = by_id.get(file_id) or {}
+        fields[f"{prefix}_video_url"] = item.get("mainUrl") or None
+        fields[f"{prefix}_cover_url"] = item.get("videoCoverUrl") or None
+    complete = all(fields[f"{prefix}_video_url"] for prefix in file_ids)
+    return fields, complete
+
+
 def alarm_is_boarding(alarm: Dict[str, Any]) -> bool:
     """Whether the cloud filed the alarm as someone getting into the car
     (see const.ALARM_EVENT_STATUS_BOARDING)."""
@@ -736,13 +803,20 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
     that often would be wasteful.
 
     data: {device_id: {"name": str, "new_alarms": [alarm, ...],
-    "media_alarms": [alarm, ...], "boarding_alarms": [alarm, ...]}} -
-    "new_alarms" are alarms seen for the first time in this poll,
-    "media_alarms" are earlier ones (reported without media) whose picture
-    has just shown up, and "boarding_alarms" earlier ones (reported while
-    still uploading) the cloud has since filed as someone getting into the
-    car. Alarms already in the cloud when the integration starts are only
-    recorded, never reported.
+    "media_alarms": [alarm, ...], "boarding_alarms": [alarm, ...],
+    "video_alarms": [alarm, ...]}} - "new_alarms" are alarms seen for the
+    first time in this poll, "media_alarms" are earlier ones (reported
+    without media) whose picture has just shown up, "boarding_alarms"
+    earlier ones (reported while still uploading) the cloud has since
+    filed as someone getting into the car, and "video_alarms" earlier ones
+    (reported with their picture) whose video clips' URLs have only just
+    become available. Alarms already in the cloud when the integration
+    starts are only recorded, never reported.
+
+    A reported alarm that has its picture also carries the URLs of its
+    front/rear video clips (ALARM_VIDEO_FIELDS, from getFileDetails) when
+    the cloud already has them; otherwise it is re-checked each poll until
+    it does (then it goes in "video_alarms") or ALARM_MEDIA_WAIT passes.
     """
 
     def __init__(self, hass: HomeAssistant, main: Mai70Coordinator) -> None:
@@ -760,6 +834,9 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
         self._seen_alarm_ids: Dict[str, set] = {}
         # device_id -> {alarm_id: monotonic time first seen without media}
         self._media_pending: Dict[str, Dict[str, float]] = {}
+        # device_id -> {alarm_id: (monotonic time first reported without
+        # all its video URLs, the alarm as reported)}
+        self._video_pending: Dict[str, Dict[str, tuple[float, Dict[str, Any]]]] = {}
         # device_id -> happenTime of its newest parking-ended alarm
         self._parking_ended_ms: Dict[str, int] = {}
         self._unsub_recheck: Optional[CALLBACK_TYPE] = None
@@ -780,7 +857,8 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
             _alarm_scan_interval(
                 self._parked_since_ms(device_id, now_ms),
                 self._parking_ended_ms.get(device_id),
-                bool(self._media_pending.get(device_id)),
+                bool(self._media_pending.get(device_id))
+                or bool(self._video_pending.get(device_id)),
                 now_ms,
             )
             for device_id in (self._main.data or {})
@@ -861,11 +939,15 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
             new_alarms, media_alarms, boarding_alarms = self._process_alarms(
                 device_id, raw_alarms
             )
+            video_alarms = await self._async_add_video_urls(
+                device_id, new_alarms + media_alarms
+            )
             result[device_id] = {
                 "name": device.get("name", device_id),
                 "new_alarms": new_alarms,
                 "media_alarms": media_alarms,
                 "boarding_alarms": boarding_alarms,
+                "video_alarms": video_alarms,
             }
 
         if not self._main.client.token:
@@ -928,3 +1010,47 @@ class Mai70AlarmCoordinator(DataUpdateCoordinator):
                 _LOGGER.debug("Alarm %s got no picture within %s", alarm_id, ALARM_MEDIA_WAIT)
                 del pending[alarm_id]
         return new_alarms, media_alarms, boarding_alarms
+
+    async def _async_add_video_urls(
+        self, device_id: str, reported: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Add the video URLs to the alarms about to be reported, and
+        return the earlier-reported alarms whose URLs have only now all
+        shown up (or that waited ALARM_MEDIA_WAIT and got some of them)."""
+        pending = self._video_pending.setdefault(device_id, {})
+        now = time.monotonic()
+        for alarm in reported:
+            for field in ALARM_VIDEO_FIELDS:
+                alarm.setdefault(field, None)
+            if not _alarm_has_media(alarm) or alarm_is_boarding(alarm):
+                continue
+            file_ids = _alarm_video_file_ids(alarm)
+            if not file_ids:
+                continue
+            files = await self._main._async_get_file_details(list(file_ids.values()))
+            fields, complete = _video_fields(file_ids, files or [])
+            alarm.update(fields)
+            if not complete:
+                pending[alarm["alarm_id"]] = (now, alarm)
+
+        reported_ids = {alarm["alarm_id"] for alarm in reported}
+        video_alarms: List[Dict[str, Any]] = []
+        wait_s = ALARM_MEDIA_WAIT.total_seconds()
+        for alarm_id, (first_seen, alarm) in list(pending.items()):
+            if alarm_id in reported_ids:
+                continue
+            file_ids = _alarm_video_file_ids(alarm)
+            files = await self._main._async_get_file_details(list(file_ids.values()))
+            fields, complete = _video_fields(file_ids, files or [])
+            new_urls = any(fields.get(f) and not alarm.get(f) for f in fields)
+            for field, value in fields.items():
+                alarm[field] = value or alarm.get(field)
+            if complete:
+                del pending[alarm_id]
+                video_alarms.append(alarm)
+            elif now - first_seen > wait_s:
+                _LOGGER.debug("Alarm %s got no full video within %s", alarm_id, ALARM_MEDIA_WAIT)
+                del pending[alarm_id]
+                if new_urls:
+                    video_alarms.append(alarm)
+        return video_alarms

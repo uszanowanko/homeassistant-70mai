@@ -2,6 +2,7 @@
 helper that sets the integration up against it."""
 from __future__ import annotations
 
+import json
 import time
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
@@ -72,11 +73,14 @@ def alarm_item(
     age_s: float = 5,
     cover_url: Optional[str] = None,
     event_status: Optional[int] = None,
+    video_file_ids: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
     """One getDeviceAlarmList item (confirmed field names), happened
     `age_s` seconds ago. A collision alarm's coverUrl is empty (and
     eventStatus 1) until its picture is uploaded (eventStatus 3);
-    eventStatus 2 means someone getting into the car (no picture ever)."""
+    eventStatus 2 means someone getting into the car (no picture ever).
+    video_file_ids = (front, rear) userspaceFileIds for its "attachment"
+    (a JSON string, as observed)."""
     if event_status is None:
         event_status = 3 if cover_url else 1
     return {
@@ -90,6 +94,25 @@ def alarm_item(
         "coverUrl": cover_url,
         "pictureUrl": None,
         "videoUrl": None,
+        "attachment": json.dumps(
+            [
+                {"key": "front_video", "userspaceFileId": video_file_ids[0]},
+                {"key": "backend_video", "userspaceFileId": video_file_ids[1]},
+            ]
+        )
+        if video_file_ids
+        else None,
+    }
+
+
+def file_detail(file_id: str, ready: bool = True) -> Dict[str, Any]:
+    """One getFileDetails record (confirmed field names); mainUrl is
+    empty while the clip isn't uploaded yet."""
+    return {
+        "fileId": file_id,
+        "fileStatus": 3 if ready else 1,
+        "mainUrl": f"https://cos/{file_id}.mp4" if ready else None,
+        "videoCoverUrl": f"https://cos/{file_id}.jpg" if ready else None,
     }
 
 
@@ -119,6 +142,9 @@ class FakeMaiClient:
         # getDeviceAlarmList items per device, returned whatever the
         # requested time range (the coordinator dedupes by id).
         self.alarms: Dict[str, Any] = {}
+        # getFileDetails records per userspace file id; ids not listed
+        # are left out of the response.
+        self.files: Dict[str, Dict[str, Any]] = {}
         self.calls: List[Tuple[str, tuple]] = []
 
     def call_count(self, name: str) -> int:
@@ -182,6 +208,11 @@ class FakeMaiClient:
         if isinstance(result, Exception):
             raise result
         return ok(list(result))
+
+    def get_file_details(self, file_ids: List[str]) -> Dict[str, Any]:
+        self.calls.append(("get_file_details", (tuple(file_ids),)))
+        self._require_token()
+        return ok([self.files[f] for f in file_ids if f in self.files])
 
     def __getattr__(self, name: str):
         if name.startswith("_"):

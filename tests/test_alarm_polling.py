@@ -32,7 +32,14 @@ from custom_components.mai70.coordinator import (
     _alarm_scan_interval,
 )
 
-from .conftest import DEVICE_ID, FakeMaiClient, alarm_item, position_body, setup_integration
+from .conftest import (
+    DEVICE_ID,
+    FakeMaiClient,
+    alarm_item,
+    file_detail,
+    position_body,
+    setup_integration,
+)
 
 NOW_MS = 1_789_318_035_096
 MIN_MS = 60_000
@@ -291,3 +298,103 @@ async def test_alarm_filed_as_boarding_later(
     # Reported once only.
     await _advance(hass, ALARM_SCAN_INTERVAL_SLOW)
     assert len(fired) == 2
+
+
+def _videos(event: Dict[str, Any]) -> tuple:
+    return tuple(
+        event[f]
+        for f in ("front_video_url", "rear_video_url", "front_cover_url", "rear_cover_url")
+    )
+
+
+async def test_picture_event_carries_video_urls(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    fake_client.positions[DEVICE_ID] = position_body(age_s=PARKED_AGE_S)
+    entry = await setup_integration(hass, fake_client)
+    fired = _capture_events(hass)
+
+    fake_client.alarms[DEVICE_ID] = [alarm_item("a1", video_file_ids=("f", "r"))]
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    # No picture yet: no file lookup, empty video fields.
+    assert _videos(fired[0]) == (None, None, None, None)
+    assert fake_client.call_count("get_file_details") == 0
+
+    fake_client.files = {"f": file_detail("f"), "r": file_detail("r")}
+    fake_client.alarms[DEVICE_ID] = [
+        alarm_item("a1", cover_url="https://x/c.jpg", video_file_ids=("f", "r"))
+    ]
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert [e["event_type"] for e in fired] == ["alarm", "alarm_media"]
+    assert _videos(fired[1]) == (
+        "https://cos/f.mp4", "https://cos/r.mp4", "https://cos/f.jpg", "https://cos/r.jpg"
+    )
+    assert fake_client.call_count("get_file_details") == 1
+
+    # Nothing pending: no more lookups or events.
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert len(fired) == 2
+    assert fake_client.call_count("get_file_details") == 1
+    assert not _alarms(hass, entry)._video_pending[DEVICE_ID]
+
+
+async def test_late_video_fires_alarm_video(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    entry = await setup_integration(hass, fake_client)  # driving: slow
+    alarms = _alarms(hass, entry)
+    fired = _capture_events(hass)
+
+    fake_client.files = {"f": file_detail("f"), "r": file_detail("r", ready=False)}
+    fake_client.alarms[DEVICE_ID] = [
+        alarm_item("a1", cover_url="https://x/c.jpg", video_file_ids=("f", "r"))
+    ]
+    await _advance(hass, ALARM_SCAN_INTERVAL_SLOW)
+    assert [e["event_type"] for e in fired] == ["alarm"]
+    assert _videos(fired[0]) == ("https://cos/f.mp4", None, "https://cos/f.jpg", None)
+    # Waiting for the rear clip polls fast.
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_FAST
+
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert len(fired) == 1
+
+    fake_client.files["r"] = file_detail("r")
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert [(e["event_type"], e["alarm_id"]) for e in fired[1:]] == [("alarm_video", "a1")]
+    assert _videos(fired[1]) == (
+        "https://cos/f.mp4", "https://cos/r.mp4", "https://cos/f.jpg", "https://cos/r.jpg"
+    )
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_SLOW
+
+
+async def test_video_wait_expires_without_new_urls(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    entry = await setup_integration(hass, fake_client)  # driving: slow
+    alarms = _alarms(hass, entry)
+    fired = _capture_events(hass)
+
+    fake_client.alarms[DEVICE_ID] = [
+        alarm_item("a1", cover_url="https://x/c.jpg", video_file_ids=("f", "r"))
+    ]
+    await _advance(hass, ALARM_SCAN_INTERVAL_SLOW)
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_FAST
+
+    later = __import__("time").monotonic() + ALARM_MEDIA_WAIT.total_seconds() + 1
+    with patch("custom_components.mai70.coordinator.time.monotonic", return_value=later):
+        await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert alarms.update_interval == ALARM_SCAN_INTERVAL_SLOW
+    assert [e["event_type"] for e in fired] == ["alarm"]
+
+
+async def test_alarm_without_attachment_skips_file_lookup(
+    hass: HomeAssistant, fake_client: FakeMaiClient
+) -> None:
+    fake_client.positions[DEVICE_ID] = position_body(age_s=PARKED_AGE_S)
+    await setup_integration(hass, fake_client)
+    fired = _capture_events(hass)
+
+    fake_client.alarms[DEVICE_ID] = [alarm_item("a1", cover_url="https://x/c.jpg")]
+    await _advance(hass, ALARM_SCAN_INTERVAL_FAST)
+    assert _videos(fired[0]) == (None, None, None, None)
+    assert fake_client.call_count("get_file_details") == 0

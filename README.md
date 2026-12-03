@@ -80,6 +80,11 @@ and which entities showed up** - that's the only way this table (and the
   picture of an alarm reported without one is uploaded. Alarms the 70mai
   app files as "normal behaviour when getting in" carry `boarding: true`
   (or, if that came later, fire `alarm_boarding`) and never get a picture.
+  An event with the picture also carries signed URLs of the alarm's front
+  and rear video clips and their covers (`front_video_url`,
+  `rear_video_url`, `front_cover_url`, `rear_cover_url`, from
+  `getFileDetails`); if the clips weren't in the cloud yet, `alarm_video`
+  follows with the same `alarm_id` once they are.
 
 All of these are added automatically for every device found on the
 account, no manual entity configuration needed.
@@ -196,7 +201,7 @@ falling back to its WiFi SSID):
 | `binary_sensor`  | *Device* Monitor video upload        | Diagnostic, read-only state of the monitor-video cloud-upload switch (`getDeviceSwitch`'s `monitorVedioUpload`), with the per-event-type resource key config as an attribute. Toggling it still requires the 70mai app. |
 | `binary_sensor`  | *Device* SIM external power support  | Diagnostic: whether the cellular add-on can power the dashcam on its own, e.g. for parking-mode surveillance without the car battery (`simPluginSupportOutPower`). Same 4G-only gating as the other SIM entities. |
 | `image`          | *Device* Parking photo               | The latest parking-mode snapshot (`getPosition`'s `parkPicUrl`). Only created for the (few) devices that actually populate it. |
-| `event`          | *Device* Alarm                      | Fires a generic `alarm` event per new alarm (collision, motion, etc. - the exact meaning of most alarm-type codes still isn't confirmed, only 101/collision is), with type, time, GPS position, and picture/video URLs as event data, plus the raw alarm payload. No longer filtered to a guessed alarm-type list, so it won't silently miss alarm types outside that guess (a bug in earlier versions). A collision alarm usually reaches the cloud a few minutes before its picture: its `alarm` event then has empty media URLs, and an `alarm_media` event with the same `alarm_id` and the picture URL follows once it's uploaded (re-checked for up to 15 minutes). An alarm the 70mai app files as "normal behaviour when getting in" (`eventStatus` 2) never gets a picture: its `alarm` event has `boarding: true`, or, if the cloud filed it that way only after the `alarm` event, an `alarm_boarding` event with the same `alarm_id` follows instead of `alarm_media`. |
+| `event`          | *Device* Alarm                      | Fires a generic `alarm` event per new alarm (collision, motion, etc. - the exact meaning of most alarm-type codes still isn't confirmed, only 101/collision is), with type, time, GPS position, and picture/video URLs as event data, plus the raw alarm payload. No longer filtered to a guessed alarm-type list, so it won't silently miss alarm types outside that guess (a bug in earlier versions). A collision alarm usually reaches the cloud a few minutes before its picture: its `alarm` event then has empty media URLs, and an `alarm_media` event with the same `alarm_id` and the picture URL follows once it's uploaded (re-checked for up to 15 minutes). An alarm the 70mai app files as "normal behaviour when getting in" (`eventStatus` 2) never gets a picture: its `alarm` event has `boarding: true`, or, if the cloud filed it that way only after the `alarm` event, an `alarm_boarding` event with the same `alarm_id` follows instead of `alarm_media`. An event with the picture also has `front_video_url`/`rear_video_url` and `front_cover_url`/`rear_cover_url` (signed COS URLs of the alarm's video clips, from `getFileDetails`); if the clips weren't uploaded yet, an `alarm_video` event with the same `alarm_id` follows once they are. |
 
 Polling runs every 5 minutes by default, except for the GPS position
 (and the parking photo, which comes from the same API call). Those have
@@ -278,8 +283,8 @@ Two things to know when pairing it with this integration:
 - Options flow for scan interval / alarm filtering.
 - A way to actually change the monitor-video-upload switch from Home
   Assistant (`setDeviceSwitch`) - currently read-only.
-- Alarm video/picture clips as local media instead of just the raw COS
-  URL (`get_file_details()`/`download_media()`).
+- Alarm video/picture clips as local media instead of just the signed
+  COS URLs (`download_media()`).
 - A handful of confirmed-but-intentionally-skipped endpoints (account
   profile data, notification overview, value-added-service status) -
   see `CLAUDE.md` for why each was left out. PRs welcome if you disagree

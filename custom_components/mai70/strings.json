@@ -75,7 +75,8 @@
             "state": {
               "alarm": "Alarm",
               "alarm_media": "Alarm picture available",
-              "alarm_boarding": "Alarm was someone getting in"
+              "alarm_boarding": "Alarm was someone getting in",
+              "alarm_video": "Alarm video available"
             }
           }
         }
